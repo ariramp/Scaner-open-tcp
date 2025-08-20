@@ -3,8 +3,33 @@ import json
 import socket
 from datetime import datetime
 import ipaddress
+from dataclasses import dataclass
+from typing import Optional, Dict, List
+from pydantic import BaseModel
 
 podset = "62.181.44.116/29"
+
+@dataclass
+class ServInf:
+    name: str
+    port: int
+
+class WebServOtv(BaseModel):
+    serv_head: Optional[str] = None
+    content_type: Optional[str] = None
+    title: Optional[str] = None
+    otv_start: Optional[str] = None
+
+class PortScanRes(BaseModel):
+    port: int
+    service: str
+    is_web: bool = False
+    web_info: Optional[WebServOtv] = None
+
+class ScanRes(BaseModel):
+    scan_time: datetime
+    podset: str
+    hosts: Dict[str, List[PortScanRes]]
 
 service_names = {
     22: "SSH",
@@ -18,7 +43,7 @@ service_names = {
 }
 
 
-def get_serv_n(port):
+def get_serv_n(port: int) -> str:
     try:
         name = socket.getservbyport(port, 'tcp')
     except Exception as e:
@@ -34,7 +59,7 @@ def get_serv_n(port):
     }.get(name, "unknown")
 
 
-def is_web(target, port):
+def is_web(target: str, port: int) -> bool:
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(2)
@@ -47,12 +72,11 @@ def is_web(target, port):
         return False
 
 
-def web_serv_inf(target, port):
+def web_serv_inf(target: str, port: int) -> Optional[WebServOtv]:
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(2)
         s.connect((target, port))
-
         s.sendall(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
         otv = s.recv(1024).decode('utf-8', errors='ignore')
         s.close()
@@ -73,29 +97,29 @@ def web_serv_inf(target, port):
             if end > start:
                 title = otv[start:end].strip()
 
-        return {
-            'serv_head': serv_head,
-            'content_type': c_type,
-            'title': title,
-            'otv_start': otv[:200]
-        }
+        return WebServOtv(
+            serv_head = serv_head,
+            content_type = c_type,
+            title = title,
+            otv_start = otv[:200]
+        )
     except Exception as e:
         print(f"Error get web server info: {e}")
         return None
 
 
-def print_web_info(port, web_info):
+def print_web_info(port: int, web_info: WebServOtv) -> None:
     print("\n" + "=" * 50)
     print(f"Веб-сервер обнаружен на порту {port}")
     print("-" * 50)
-    if web_info['serv_head']:
-        print(f"Server: {web_info['serv_head']}")
-    if web_info['content_type']:
-        print(f"Content-Type: {web_info['content_type']}")
-    if web_info['title']:
-        print(f"Title: {web_info['title']}")
+    if web_info.serv_head:
+        print(f"Server: {web_info.serv_head}")
+    if web_info.content_type:
+        print(f"Content-Type: {web_info.content_type}")
+    if web_info.title:
+        print(f"Title: {web_info.title}")
     print("\nНачало ответа сервера:")
-    print(web_info['otv_start'])
+    print(web_info.otv_start)
     print("=" * 50 + "\n")
 
 
@@ -106,8 +130,8 @@ except Exception as e:
     print(f"Error analys: {e}")
     sys.exit(1)
 
+scan_time = datetime.now()
 results = {}
-timeout = 1
 
 for target in ips:
     print("-" * 50)
@@ -124,30 +148,38 @@ for target in ips:
         s.settimeout(5)
         result = s.connect_ex((target, port))
         print(f" code {result}")
+
         if result == 0:
             service = get_serv_n(port)
             print(f"\nPort {port} is open({service})")
-            port_info = {"port": port, "service": service}
-            port_info = {
-                "port": port,
-                "service": service,
-                "is_web": False
-            }
+
+            port_info = PortScanRes(
+                port = port,
+                service = service,
+                is_web = False
+            )
+
             if is_web(target, port):
-                port_info["is_web"] = True
                 web_info = web_serv_inf(target, port)
                 if web_info:
-                    port_info.update(web_info)
+                    port_info.is_web = True
+                    port_info.web_info = web_info
                     print_web_info(port, web_info)
 
-            results[target].append({"port": port, "service": service})
+            results[target].append(port_info)
             open_ports += 1
         s.close()
 
     print(f"\nScan completed for {target}. Open ports found: {open_ports}")
 
+scan_res = ScanRes(
+    scan_time=scan_time,
+    podset=podset,
+    hosts=results
+)
+
 with open('scanres.json', 'w') as f:
-    json.dump(results, f, indent=2)
+    json.dump(scan_res.dict(), f, indent=2, default=str)
 
 print("\nСканирование произведено в:", datetime.now())
 print(f"Результаты сохранены в файл\nПодсеть просканена: {podset}")
